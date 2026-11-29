@@ -168,10 +168,9 @@ object Libs {
 
     const val testcontainers_bom = "org.testcontainers:testcontainers-bom:${Versions.testcontainers}"
     const val testcontainers = "org.testcontainers:testcontainers"
-    const val testcontainers_junit_jupiter = "org.testcontainers:junit-jupiter"
-    const val testcontainers_redis = "org.testcontainers:toxiproxy"
-    const val testcontainers_mongodb = "org.testcontainers:mongodb"
-    const val testcontainers_hazelcast = "org.testcontainers:hazelcast"
-    const val testcontainers_postgresql = "org.testcontainers:postgresql"
-    const val testcontainers_mysql = "org.testcontainers:mysql"
+    const val testcontainers_junit_jupiter = "org.testcontainers:testcontainers-junit-jupiter"
+    const val testcontainers_redis = "org.testcontainers:testcontainers-toxiproxy"
+    const val testcontainers_mongodb = "org.testcontainers:testcontainers-mongodb"
+    const val testcontainers_postgresql = "org.testcontainers:testcontainers-postgresql"
+    const val testcontainers_mysql = "org.testcontainers:testcontainers-mysql"
 }
