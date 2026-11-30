@@ -208,6 +208,22 @@ class BinaryApiClassificationTest(unittest.TestCase):
             "known Exposed JDBC JVM bridge descriptor",
         )
 
+    def test_known_exposed_jdbc_group_bridge_descriptor_change_is_allowlisted(self) -> None:
+        owner = "io.bluetape4k.leader.exposed.jdbc.ExposedJdbcLeaderGroupElector"
+        block = f"""***! MODIFIED CLASS: PUBLIC FINAL {owner}  (not serializable)
+\t===  CLASS FILE FORMAT VERSION: 69.0 <- 69.0
+\t===  UNCHANGED SUPERCLASS: java.lang.Object (<- java.lang.Object)
+\t---! REMOVED METHOD: PUBLIC(-) BRIDGE(-) java.lang.Object runIfLeader(io.bluetape4k.leader.LeaderSlot, kotlin.jvm.functions.Function0<? extends T>)
+\t\tGENERIC TEMPLATES: --- T:java.lang.Object
+\t---! REMOVED METHOD: PUBLIC(-) BRIDGE(-) io.bluetape4k.leader.LeaderRunResult<T> runIfLeaderResult(io.bluetape4k.leader.LeaderSlot, kotlin.jvm.functions.Function0<? extends T>)
+\t\tGENERIC TEMPLATES: --- T:java.lang.Object
+"""
+
+        self.assertEqual(
+            is_intentionally_ignored(block),
+            "known Exposed JDBC JVM bridge descriptor",
+        )
+
     def test_known_exposed_jdbc_bridge_class_with_an_extra_member_stays_unclassified(self) -> None:
         owner = "io.bluetape4k.leader.exposed.jdbc.ExposedJdbcVirtualThreadLeaderGroupElector"
         block = f"""***! MODIFIED CLASS: PUBLIC FINAL {owner}  (not serializable)

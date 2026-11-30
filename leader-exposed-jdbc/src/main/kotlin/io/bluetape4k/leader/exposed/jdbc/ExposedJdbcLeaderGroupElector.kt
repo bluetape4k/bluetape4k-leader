@@ -9,6 +9,8 @@ import io.bluetape4k.leader.LeaderGroupElector
 import io.bluetape4k.leader.LeaderGroupState
 import io.bluetape4k.leader.LeaderLeaseAutoExtender
 import io.bluetape4k.leader.LeaderLockHandle
+import io.bluetape4k.leader.LeaderRunResult
+import io.bluetape4k.leader.LeaderSlot
 import io.bluetape4k.leader.LockIdentity
 import io.bluetape4k.leader.diagnostics.LeaderBackendDiagnosticsProvider
 import io.bluetape4k.leader.exposed.jdbc.internal.ExposedJdbcBackendErrorClassifier
@@ -125,7 +127,36 @@ class ExposedJdbcLeaderGroupElector private constructor(
      * 획득한 슬롯에서 [action]을 실행하고, 경합으로 슬롯을 얻지 못하면 null을 반환합니다.
      * action 예외는 전파하며 취소·예외 뒤에도 watchdog과 슬롯을 정리합니다.
      */
-    override fun <T> runIfLeader(lockName: String, action: () -> T): T? {
+    override fun <T> runIfLeader(lockName: String, action: () -> T): T? =
+        runImpl(lockName, auditLeaderId = null, action)
+
+    override fun <T> runIfLeader(slot: LeaderSlot, action: () -> T): T? =
+        runImpl(slot.lockName, auditLeaderId = slot.leaderId, action)
+
+    @Suppress("ThrowsCount")
+    override fun <T> runIfLeaderResult(slot: LeaderSlot, action: () -> T): LeaderRunResult<T> {
+        var elected = false
+        val value = try {
+            runImpl(slot.lockName, auditLeaderId = slot.leaderId) {
+                elected = true
+                action()
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
+            throw e
+        } catch (e: Exception) {
+            if (elected) {
+                return LeaderRunResult.ActionFailed(e)
+            }
+            throw e
+        }
+        return if (elected) LeaderRunResult.Elected(value, leaderId = slot.leaderId) else LeaderRunResult.Skipped
+    }
+
+    @Suppress("CyclomaticComplexMethod", "LongMethod", "ReturnCount")
+    private fun <T> runImpl(lockName: String, auditLeaderId: String?, action: () -> T): T? {
         lockName.validateExposedLockName()
 
         val leaseTime = options.leaderGroupOptions.leaseTime
@@ -193,6 +224,7 @@ class ExposedJdbcLeaderGroupElector private constructor(
                 acquiredAtNanos = acquiredAtNanos,
                 slotId = slot.toString(),
                 extendDelegate = delegate,
+                auditLeaderId = auditLeaderId,
             )
             // Group elector: autoExtend 옵션 부재 — caller 가 LockExtender 로 명시적 연장. watchdog disabled.
             val watchdog = LeaderLeaseAutoExtender.start(false, leaseTime, delegate, ERROR_CLASSIFIER)

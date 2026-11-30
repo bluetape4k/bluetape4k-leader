@@ -3,14 +3,24 @@ package io.bluetape4k.leader.exposed.jdbc
 import io.bluetape4k.assertions.shouldBeEqualTo
 import io.bluetape4k.assertions.shouldBeInstanceOf
 import io.bluetape4k.assertions.shouldBeTrue
+import io.bluetape4k.assertions.shouldNotBeNull
 import io.bluetape4k.concurrent.await
 import io.bluetape4k.exposed.tests.TestDB
+import io.bluetape4k.leader.ExtendOutcome
 import io.bluetape4k.leader.LeaderGroupElectionOptions
+import io.bluetape4k.leader.LeaderLeaseExtensionEvent
+import io.bluetape4k.leader.LeaderLeaseExtensionObservers
+import io.bluetape4k.leader.LeaderLeaseExtensionSource
 import io.bluetape4k.leader.LeaderRunResult
 import io.bluetape4k.leader.LeaderSlot
+import io.bluetape4k.leader.LockExtender
+import org.awaitility.kotlin.atMost
+import org.awaitility.kotlin.await
+import org.awaitility.kotlin.untilAsserted
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.MethodSource
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.time.Duration.Companion.seconds
 
 /**
@@ -49,6 +59,50 @@ class ExposedJdbcVirtualThreadLeaderGroupContractTest: AbstractExposedJdbcLeader
         val secondElected = second.shouldBeInstanceOf<LeaderRunResult.Elected<*>>()
         secondElected.value shouldBeEqualTo "second"
         secondElected.leaderId shouldBeEqualTo "exposed-group-b"
+    }
+
+    @ParameterizedTest
+    @MethodSource("enableDialects")
+    fun `virtual slot action과 result의 lease extension 관찰 context는 auditLeaderId를 보존한다`(testDB: TestDB) {
+        val db = connectDb(testDB)
+        cleanTables(db)
+        val elector = ExposedJdbcVirtualThreadLeaderGroupElector(
+            ExposedJdbcLeaderGroupElector(db, options()),
+        )
+        val lockName = randomName()
+        val leaderId = "exposed-group-audit"
+        val events = CopyOnWriteArrayList<LeaderLeaseExtensionEvent>()
+        val registration = LeaderLeaseExtensionObservers.addObserver(events::add)
+
+        try {
+            val result = elector.runAsyncIfLeader(LeaderSlot(lockName, leaderId)) {
+                LockExtender.extendActiveLockDetailed(30.seconds)
+            }.await(10.seconds)
+
+            result.shouldBeInstanceOf<ExtendOutcome.Extended>()
+            await atMost 5.seconds untilAsserted {
+                val event = events.firstOrNull {
+                    it.source == LeaderLeaseExtensionSource.USER && it.context?.lockName == lockName
+                }.shouldNotBeNull()
+                event.context?.auditLeaderId shouldBeEqualTo leaderId
+            }
+
+            val resultLockName = randomName()
+            val resultLeaderId = "exposed-group-audit-result"
+            val resultOutcome = elector.runAsyncIfLeaderResult(LeaderSlot(resultLockName, resultLeaderId)) {
+                LockExtender.extendActiveLockDetailed(30.seconds)
+            }.await(10.seconds)
+            val elected = resultOutcome.shouldBeInstanceOf<LeaderRunResult.Elected<*>>()
+            elected.value.shouldBeInstanceOf<ExtendOutcome.Extended>()
+            await atMost 5.seconds untilAsserted {
+                val event = events.firstOrNull {
+                    it.source == LeaderLeaseExtensionSource.USER && it.context?.lockName == resultLockName
+                }.shouldNotBeNull()
+                event.context?.auditLeaderId shouldBeEqualTo resultLeaderId
+            }
+        } finally {
+            registration.close()
+        }
     }
 
     @ParameterizedTest
