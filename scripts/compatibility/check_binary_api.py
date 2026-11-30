@@ -222,6 +222,17 @@ KNOWN_REDIS_BRIDGE_METHODS["io.bluetape4k.leader.redisson.RedissonLeaderElector"
 )
 
 KNOWN_EXPOSED_JDBC_BRIDGE_METHODS = {
+    "io.bluetape4k.leader.exposed.jdbc.ExposedJdbcLeaderGroupElector": frozenset(
+        {
+            "PUBLIC(-) BRIDGE(-) java.lang.Object "
+            + "runIfLeader(io.bluetape4k.leader.LeaderSlot, "
+            + "kotlin.jvm.functions.Function0<? extends T>)",
+            "PUBLIC(-) BRIDGE(-) "
+            + "io.bluetape4k.leader.LeaderRunResult<T> "
+            + "runIfLeaderResult(io.bluetape4k.leader.LeaderSlot, "
+            + "kotlin.jvm.functions.Function0<? extends T>)",
+        }
+    ),
     "io.bluetape4k.leader.exposed.jdbc.ExposedJdbcVirtualThreadLeaderGroupElector": frozenset(
         {
             "PUBLIC(-) BRIDGE(-) io.bluetape4k.concurrent.virtualthread.VirtualFuture<T> "

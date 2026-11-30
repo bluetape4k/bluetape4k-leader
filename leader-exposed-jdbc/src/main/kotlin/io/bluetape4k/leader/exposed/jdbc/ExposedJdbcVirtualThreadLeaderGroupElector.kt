@@ -42,7 +42,7 @@ class ExposedJdbcVirtualThreadLeaderGroupElector(
         slot: LeaderSlot,
         action: () -> T,
     ): VirtualFuture<T?> =
-        virtualFuture { delegate.runIfLeader(slot.lockName, action) }
+        virtualFuture { delegate.runIfLeader(slot, action) }
 
     /**
      * [slot] 선거 결과를 실행 상태와 leader ID가 포함된 [LeaderRunResult]로 반환합니다.
@@ -51,12 +51,7 @@ class ExposedJdbcVirtualThreadLeaderGroupElector(
         slot: LeaderSlot,
         action: () -> T,
     ): VirtualFuture<LeaderRunResult<T>> =
-        virtualFuture {
-            when (val result = delegate.runIfLeaderResult(slot.lockName, action)) {
-                is LeaderRunResult.Elected -> LeaderRunResult.Elected(result.value, leaderId = slot.leaderId)
-                else -> result
-            }
-        }
+        virtualFuture { delegate.runIfLeaderResult(slot, action) }
 
     override val maxLeaders: Int
         get() = delegate.maxLeaders
