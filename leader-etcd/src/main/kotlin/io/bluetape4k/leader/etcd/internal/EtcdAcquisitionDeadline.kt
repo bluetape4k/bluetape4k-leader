@@ -27,6 +27,9 @@ internal class EtcdAcquisitionDeadline private constructor(
     fun remainingDuration(): Duration =
         remainingMillis().milliseconds
 
+    fun isExpired(): Boolean =
+        deadlineNanos - System.nanoTime() <= 0L
+
     override fun toString(): String =
         ToStringBuilder(this)
             .add("deadlineNanos", deadlineNanos)

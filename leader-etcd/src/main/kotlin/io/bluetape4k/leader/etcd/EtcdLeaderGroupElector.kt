@@ -42,7 +42,6 @@ import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
-import kotlin.time.Duration.Companion.seconds
 import io.bluetape4k.leader.etcd.runAsyncIfLeaderGroup as currentRunAsyncIfLeaderGroup
 import io.bluetape4k.leader.etcd.runIfLeaderGroup as currentRunIfLeaderGroup
 
@@ -61,6 +60,7 @@ class EtcdLeaderGroupElector private constructor(
    LeaderBackendDiagnosticsProvider by EtcdLeaderBackendDiagnostics {
 
     private val cleanupTimeout = etcdCleanupTimeout(options.leaderGroupOptions.waitTime, options.retryDelay)
+    private val stateQueryTimeout = cleanupTimeout
 
     companion object: KLogging() {
         internal const val ETCD_GROUP_FACTORY_BEAN_NAME = "etcd-leader-group-elector"
@@ -385,19 +385,36 @@ class EtcdLeaderGroupElector private constructor(
         revokeLease(handle.leaseId)
     }
 
-    private fun currentLeaders(lockName: String): List<LeaderLease> =
-        List(maxLeaders) { slot ->
-            runCatching {
-                lockClient.ownershipKeys(lockClient.groupSlotLockKey(lockName, slot))
-                    .get(10.seconds)
-                    .map { key ->
+    // State snapshot은 모든 slot이 공유하는 deadline을 사용하고, timeout 뒤에는 부분 snapshot을 반환합니다.
+    private fun currentLeaders(lockName: String): List<LeaderLease> {
+        val deadline = EtcdAcquisitionDeadline.fromNow(stateQueryTimeout)
+        return buildList {
+            for (slot in 0 until maxLeaders) {
+                if (deadline.isExpired()) {
+                    log.warn { "etcd group state query deadline exceeded. lockName=$lockName" }
+                    return@buildList
+                }
+
+                try {
+                    val keys = lockClient.ownershipKeys(lockClient.groupSlotLockKey(lockName, slot))
+                        .get(deadline.remainingMillis(), TimeUnit.MILLISECONDS)
+                    addAll(keys.map { key ->
                         LeaderLease(auditLeaderId = EtcdLeaseHandle.ownershipToken(key), slot = slot)
-                    }
-            }.getOrElse { e ->
-                log.warn(e) { "etcd group state query failed. lockName=$lockName, slot=$slot" }
-                emptyList()
+                    })
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    throw e
+                } catch (e: TimeoutException) {
+                    log.warn(e) { "etcd group state query timed out. lockName=$lockName, slot=$slot" }
+                    return@buildList
+                } catch (e: Exception) {
+                    log.warn(e) { "etcd group state query failed. lockName=$lockName, slot=$slot" }
+                }
             }
-        }.flatten()
+        }
+    }
 
     private fun scheduleLateCleanup(lockFuture: CompletableFuture<ByteSequence>, leaseId: Long) {
         lockFuture.whenComplete { ownershipKey, failure ->
