@@ -6,6 +6,7 @@ import io.bluetape4k.assertions.shouldBeGreaterOrEqualTo
 import io.bluetape4k.assertions.shouldBeTrue
 import io.bluetape4k.concurrent.completableFutureOf
 import io.bluetape4k.concurrent.failedCompletableFutureOf
+import io.bluetape4k.junit5.coroutines.runSuspendIO
 import io.bluetape4k.leader.LeaderElectionOptions
 import io.bluetape4k.leader.LeaderGroupElectionOptions
 import io.bluetape4k.leader.etcd.internal.EtcdLockClient
@@ -13,6 +14,8 @@ import io.bluetape4k.leader.etcd.support.toByteSequence
 import io.bluetape4k.logging.KLogging
 import io.etcd.jetcd.ByteSequence
 import io.etcd.jetcd.lease.LeaseKeepAliveResponse
+import kotlinx.coroutines.CancellationException as CoroutineCancellationException
+import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.Test
 import java.util.concurrent.CancellationException
 import java.util.concurrent.CompletableFuture
@@ -76,6 +79,84 @@ class EtcdLeaderCleanupTimeoutTest {
 
         client.unlockFuture.requestedTimeoutNanos shouldBeEqualTo 234.milliseconds.inWholeNanoseconds
         client.revokeFuture.requestedTimeoutNanos shouldBeEqualTo 234.milliseconds.inWholeNanoseconds
+    }
+
+    @Test
+    fun `suspend single leader cleanup is bounded when backend futures never complete`() = runSuspendIO {
+        val client = FakeEtcdLockClient(neverCompleteCleanup = true)
+        val options = EtcdLeaderElectionOptions(
+            leaderOptions = LeaderElectionOptions(
+                waitTime = 50.milliseconds,
+                leaseTime = 10.seconds,
+            ),
+            retryDelay = 50.milliseconds,
+        )
+        val elector = EtcdSuspendLeaderElector.create(client, options)
+
+        withTimeout(1.seconds) {
+            elector.runIfLeader("lock-a") { "ok" } shouldBeEqualTo "ok"
+        }
+    }
+
+    @Test
+    fun `suspend group leader cleanup is bounded when backend futures never complete`() = runSuspendIO {
+        val client = FakeEtcdLockClient(neverCompleteCleanup = true)
+        val options = EtcdLeaderGroupElectionOptions(
+            leaderGroupOptions = LeaderGroupElectionOptions(
+                maxLeaders = 1,
+                waitTime = 50.milliseconds,
+                leaseTime = 10.seconds,
+            ),
+            retryDelay = 50.milliseconds,
+        )
+        val elector = EtcdSuspendLeaderGroupElector.create(client, options)
+
+        withTimeout(1.seconds) {
+            elector.runIfLeader("lock-a") { "ok" } shouldBeEqualTo "ok"
+        }
+    }
+
+    @Test
+    fun `suspend single action cancellation is preserved when cleanup times out`() = runSuspendIO {
+        val client = FakeEtcdLockClient(neverCompleteCleanup = true)
+        val options = EtcdLeaderElectionOptions(
+            leaderOptions = LeaderElectionOptions(
+                waitTime = 50.milliseconds,
+                leaseTime = 10.seconds,
+            ),
+            retryDelay = 50.milliseconds,
+        )
+        val elector = EtcdSuspendLeaderElector.create(client, options)
+
+        val thrown = assertFailsWith<CoroutineCancellationException> {
+            elector.runIfLeader("lock-a") {
+                throw CoroutineCancellationException("action cancelled")
+            }
+        }
+
+        thrown.message shouldBeEqualTo "action cancelled"
+    }
+
+    @Test
+    fun `suspend group action failure is preserved when cleanup times out`() = runSuspendIO {
+        val client = FakeEtcdLockClient(neverCompleteCleanup = true)
+        val options = EtcdLeaderGroupElectionOptions(
+            leaderGroupOptions = LeaderGroupElectionOptions(
+                maxLeaders = 1,
+                waitTime = 50.milliseconds,
+                leaseTime = 10.seconds,
+            ),
+            retryDelay = 50.milliseconds,
+        )
+        val elector = EtcdSuspendLeaderGroupElector.create(client, options)
+
+        val thrown = assertFailsWith<IllegalStateException> {
+            elector.runIfLeader("lock-a") {
+                throw IllegalStateException("action failed")
+            }
+        }
+
+        thrown.message shouldBeEqualTo "action failed"
     }
 
     @Test
@@ -147,9 +228,12 @@ class EtcdLeaderCleanupTimeoutTest {
     private class FakeEtcdLockClient(
         private val interruptLock: Boolean = false,
         private val cancelLock: Boolean = false,
+        private val neverCompleteCleanup: Boolean = false,
     ): EtcdLockClient {
         val unlockFuture = RecordingFuture(Unit)
         val revokeFuture = RecordingFuture(Unit)
+        private val neverUnlockFuture = CompletableFuture<Unit>()
+        private val neverRevokeFuture = CompletableFuture<Unit>()
         var revokeCalls: Int = 0
             private set
 
@@ -172,11 +256,11 @@ class EtcdLeaderCleanupTimeoutTest {
             }
 
         override fun unlock(ownershipKey: ByteSequence): CompletableFuture<Unit> =
-            unlockFuture
+            if (neverCompleteCleanup) neverUnlockFuture else unlockFuture
 
         override fun revokeLease(leaseId: Long): CompletableFuture<Unit> {
             revokeCalls++
-            return revokeFuture
+            return if (neverCompleteCleanup) neverRevokeFuture else revokeFuture
         }
 
         override fun keepAliveOnce(leaseId: Long): CompletableFuture<LeaseKeepAliveResponse> =

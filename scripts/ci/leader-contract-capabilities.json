@@ -353,7 +353,7 @@
             "path": "leader-etcd/src/main/kotlin/io/bluetape4k/leader/etcd/EtcdSuspendLeaderElector.kt",
             "tokens": [
               "class EtcdSuspendLeaderElector",
-              ".await()"
+              "awaitUntilOrNull"
             ]
           },
           {

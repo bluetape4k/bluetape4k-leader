@@ -11,6 +11,7 @@ import io.bluetape4k.leader.coroutines.SuspendLeaderLeaseAcquirerSupport
 import io.bluetape4k.leader.diagnostics.LeaderBackendDiagnosticsProvider
 import io.bluetape4k.leader.etcd.internal.EtcdAcquisitionDeadline
 import io.bluetape4k.leader.etcd.internal.EtcdBackendErrorClassifier
+import io.bluetape4k.leader.etcd.internal.etcdCleanupTimeout
 import io.bluetape4k.leader.etcd.internal.EtcdLeaseHandle
 import io.bluetape4k.leader.etcd.internal.EtcdLeaseTime
 import io.bluetape4k.leader.etcd.internal.EtcdLockClient
@@ -28,7 +29,6 @@ import io.etcd.jetcd.Client
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.future.await
 import kotlinx.coroutines.withContext
 import java.util.concurrent.CompletableFuture
 import kotlin.time.Duration
@@ -46,6 +46,8 @@ class EtcdSuspendLeaderElector private constructor(
 ): SuspendLeaderElector,
    LeaderBackendDiagnosticsProvider by EtcdLeaderBackendDiagnostics,
    SuspendLeaderLeaseAcquirerSupport {
+
+    private val cleanupTimeout = etcdCleanupTimeout(options.leaderOptions.waitTime, options.retryDelay)
 
     companion object: KLoggingChannel() {
         internal const val ETCD_SUSPEND_FACTORY_BEAN_NAME = "etcd-suspend-leader-elector"
@@ -177,9 +179,13 @@ class EtcdSuspendLeaderElector private constructor(
 
     private suspend fun unlock(ownershipKey: ByteSequence) {
         try {
-            lockClient.unlock(ownershipKey).await()
+            // `awaitUntilOrNull`은 caller cleanup 대기를 제한하고 future 취소를 best-effort로 시도합니다. 이미 전송된 요청은 etcd가 소유합니다.
+            val completed = lockClient.unlock(ownershipKey).awaitUntilOrNull(cleanupTimeout)
+            if (completed == null) {
+                log.warn { "etcd suspend unlock timed out. cleanupTimeout=$cleanupTimeout" }
+            }
         } catch (e: CancellationException) {
-            throw e
+            log.debug(e) { "etcd suspend unlock was cancelled during cleanup." }
         } catch (e: Exception) {
             if (EtcdBackendErrorClassifier.isExpectedCleanup(e)) {
                 log.debug { "etcd suspend unlock skipped because key is already gone." }
@@ -191,9 +197,12 @@ class EtcdSuspendLeaderElector private constructor(
 
     private suspend fun revokeLease(leaseId: Long) {
         try {
-            lockClient.revokeLease(leaseId).await()
+            val completed = lockClient.revokeLease(leaseId).awaitUntilOrNull(cleanupTimeout)
+            if (completed == null) {
+                log.warn { "etcd suspend lease revoke timed out. cleanupTimeout=$cleanupTimeout, leaseId=$leaseId" }
+            }
         } catch (e: CancellationException) {
-            throw e
+            log.debug(e) { "etcd suspend lease revoke was cancelled during cleanup. leaseId=$leaseId" }
         } catch (e: Exception) {
             if (EtcdBackendErrorClassifier.isExpectedCleanup(e)) {
                 log.debug { "etcd suspend lease revoke skipped because lease is already gone. leaseId=$leaseId" }
