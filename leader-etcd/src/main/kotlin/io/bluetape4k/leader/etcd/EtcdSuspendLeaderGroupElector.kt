@@ -33,6 +33,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ThreadLocalRandom
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
 import io.bluetape4k.leader.etcd.suspendRunIfLeaderGroup as currentSuspendRunIfLeaderGroup
@@ -229,22 +231,39 @@ class EtcdSuspendLeaderGroupElector private constructor(
         revokeLease(handle.leaseId)
     }
 
-    private fun currentLeaders(lockName: String): List<LeaderLease> =
-        (0 until maxLeaders).flatMap { slot ->
-            runCatching {
-                lockClient.ownershipKeys(lockClient.groupSlotLockKey(lockName, slot))
-                    .get()
-                    .map { key ->
+    // State snapshot은 모든 slot이 공유하는 deadline을 사용하고, timeout 뒤에는 부분 snapshot을 반환합니다.
+    private fun currentLeaders(lockName: String): List<LeaderLease> {
+        val deadline = EtcdAcquisitionDeadline.fromNow(cleanupTimeout)
+        return buildList {
+            for (slot in 0 until maxLeaders) {
+                if (deadline.isExpired()) {
+                    log.warn { "etcd suspend group state query deadline exceeded. lockName=$lockName" }
+                    return@buildList
+                }
+
+                try {
+                    val keys = lockClient.ownershipKeys(lockClient.groupSlotLockKey(lockName, slot))
+                        .get(deadline.remainingMillis(), TimeUnit.MILLISECONDS)
+                    addAll(keys.map { key ->
                         LeaderLease(
                             auditLeaderId = EtcdLeaseHandle.ownershipToken(key),
                             slot = slot,
                         )
-                    }
-            }.getOrElse { e ->
-                log.warn(e) { "etcd suspend group state query failed. lockName=$lockName, slot=$slot" }
-                emptyList()
+                    })
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    throw e
+                } catch (e: TimeoutException) {
+                    log.warn(e) { "etcd suspend group state query timed out. lockName=$lockName, slot=$slot" }
+                    return@buildList
+                } catch (e: Exception) {
+                    log.warn(e) { "etcd suspend group state query failed. lockName=$lockName, slot=$slot" }
+                }
             }
         }
+    }
 
     private fun scheduleLateCleanup(lockFuture: CompletableFuture<ByteSequence>, leaseId: Long) {
         lockFuture.whenComplete { ownershipKey, failure ->
